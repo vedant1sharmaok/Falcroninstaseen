@@ -1,7 +1,7 @@
 import os, json, sqlite3, time, asyncio
 from dotenv import load_dotenv
-from instagrapi import Client
-from instagrapi.exceptions import UserNotFound
+from instagrapi.exceptions import UserNotFound, LoginRequired
+from ig_session import get_client
 load_dotenv()
 db = sqlite3.connect("data.db", check_same_thread=False)
 db.executescript("""create table if not exists cfg(k text primary key,v text);
@@ -31,17 +31,24 @@ def charge(uid, feature):
     if u["used"] >= p["daily"]: raise PermissionError("Daily limit reached")
     db.execute("update users set day=?,used=? where id=?", (time.strftime("%F"), u["used"]+1, uid)); db.commit()
 
-_cl, lock = None, asyncio.Lock()
+_cl, lock, cache = None, asyncio.Lock(), {}
 async def ig(method, *a):
-    global _cl
-    async with lock:  # one request at a time protects the session
+    key = (method, a)
+    async with lock:  # one session, one request at a time
+        hit = cache.get(key)
+        if hit and time.time() - hit[0] < 600: return hit[1]  # 10 minute cache
         def run():
             global _cl
-            if not _cl:
-                c = Client(); c.delay_range = [1, 3]
-                c.login_by_sessionid(os.environ["IG_SESSIONID"]); _cl = c
-            return getattr(_cl, method)(*a)
-        return await asyncio.to_thread(run)
+            for attempt in (1, 2):
+                _cl = _cl or get_client()
+                try: return getattr(_cl, method)(*a)
+                except LoginRequired:
+                    _cl = None
+                    if attempt == 2: raise
+        result = await asyncio.to_thread(run)
+        if len(cache) > 500: cache.clear()
+        cache[key] = (time.time(), result)
+        return result
 async def public_user(name):
     if name in cfg()["blocked"]: raise PermissionError("This account opted out")
     return await ig("user_info_by_username", name)
