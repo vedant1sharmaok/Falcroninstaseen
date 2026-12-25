@@ -5,18 +5,38 @@ from fastapi import FastAPI, Header, HTTPException, Body
 from fastapi.responses import FileResponse
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup as KB, InlineKeyboardButton as B, WebAppInfo
 from core import *
 from html import escape
 from premium import pe, button
 from aiogram.client.default import DefaultBotProperties
 TOKEN, ADMIN = os.environ["BOT_TOKEN"], int(os.environ["ADMIN_ID"])
+logging.basicConfig(level=logging.INFO)
+if not re.fullmatch(r"\d+:[\w-]{30,}", TOKEN):
+    raise SystemExit("BOT_TOKEN is wrong. Paste it exactly as @BotFather shows it (only one colon).")
 bot, dp = Bot(TOKEN, default=DefaultBotProperties(parse_mode="HTML")), Dispatcher()
 ICONS = {"Full name":"👤","Username":"🏷","Posts":"🖼","Followers":"👥","Following":"🤝","Private":"🔒","Category":"🗃","Bio":"📝","Public email":"✉","Public phone":"📞","Region":"🌍","Account since":"📅","Subscribers":"💎"}
 
+async def plain_fallback(make_request, bot, method):
+    """If Telegram rejects premium emojis, send the message again without them."""
+    try: return await make_request(bot, method)
+    except TelegramBadRequest as e:
+        update = {f: re.sub(r"</?tg-emoji[^>]*>", "", v) for f in ("text", "caption")
+                  if "<tg-emoji" in (v := getattr(method, f, None) or "")}
+        icons = [b for row in getattr(getattr(method, "reply_markup", None), "inline_keyboard", [])
+                 for b in row if b.icon_custom_emoji_id]
+        if not update and not icons: raise
+        logging.warning("Premium emojis rejected: %s", e)
+        for b in icons: b.icon_custom_emoji_id = None
+        return await make_request(bot, method.model_copy(update=update))
+bot.session.middleware(plain_fallback)
+
 def dash():
-    return KB(inline_keyboard=[[button("🚀 Open dashboard", web_app=WebAppInfo(url=os.environ["WEB_URL"]))],
-                               [button("🆘 Help and SOS", callback_data="help")]])
+    url, rows = os.getenv("WEB_URL", ""), []
+    if url.startswith("https://") and "your-domain" not in url:
+        rows.append([button("🚀 Open dashboard", web_app=WebAppInfo(url=url))])
+    return KB(inline_keyboard=rows + [[button("🆘 Help and SOS", callback_data="help")]])
 @dp.message(CommandStart())
 async def start(m: Message):
     c = cfg(); user(m.from_user.id)
@@ -62,7 +82,15 @@ async def monitor():
 
 @asynccontextmanager
 async def life(_):
+    try:
+        me = await bot.get_me()
+        await bot.delete_webhook()
+    except Exception as e:
+        raise RuntimeError(f"Telegram connection failed, check BOT_TOKEN: {e}")
+    logging.info("Bot @%s is running", me.username)
     tasks = [asyncio.create_task(dp.start_polling(bot, handle_signals=False)), asyncio.create_task(monitor())]
+    for t in tasks:
+        t.add_done_callback(lambda t: t.cancelled() or (t.exception() and logging.error("Task stopped: %r", t.exception())))
     yield
     for t in tasks: t.cancel()
 app = FastAPI(lifespan=life, docs_url=None, openapi_url=None)
