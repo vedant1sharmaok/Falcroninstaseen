@@ -1072,6 +1072,42 @@ nameInput.addEventListener('keydown', e => {
   b.onclick = () => run(feat, b);
 });
 
+// Admin-only Instagram sign-in
+function igPanel() {
+  const box = el('section', null, $('out'), 'card');
+  el('p', 'Instagram sign-in. Your password is used once and not saved.', box, 'hint');
+  const field = (label, type) => {
+    const i = el('input', null, box);
+    i.type = type; i.placeholder = label; i.autocomplete = 'off'; i.setAttribute('aria-label', label);
+    i.style.cssText = 'width:100%;box-sizing:border-box;padding:12px;margin:6px 0;font:inherit;border-radius:10px;border:1px solid var(--border-hi);background:var(--surface-solid);color:var(--fg)';
+    return i;
+  };
+  const user = field('Instagram username', 'text');
+  const pass = field('Password', 'password');
+  const code = field('2FA or verification code', 'text');
+  const btn = el('button', 'Sign in', box, 'primary-btn');
+  const msg = el('p', '', box, 'hint');
+  let waiting = false, timer;
+  const show = (s) => {
+    msg.textContent = s.message;
+    waiting = s.state === 'need_code';
+    btn.textContent = waiting ? 'Send code' : 'Sign in';
+    btn.disabled = s.state === 'working';
+    clearTimeout(timer);
+    if (box.isConnected && (s.state === 'working' || waiting)) timer = setTimeout(poll, 2000);
+  };
+  const fail = (e) => { msg.textContent = e.message; btn.disabled = false; };
+  const poll = () => call('/admin/ig').then(show).catch(fail);
+  btn.type = 'button';
+  btn.onclick = () => {
+    const body = waiting ? { code: code.value } : { username: user.value, password: pass.value, code: code.value };
+    if (waiting ? !code.value : !(user.value && pass.value)) { msg.textContent = 'Fill in the fields first.'; return; }
+    pass.value = ''; code.value = '';
+    call('/admin/ig', body).then(show).catch(fail);
+  };
+  poll();
+}
+
 // Load user metadata & admin panel
 call('/api/me').then(me => {
   const helpBtn = el('button', 'Help', $('top-actions'), 'pill-btn');
@@ -1093,6 +1129,7 @@ call('/api/me').then(me => {
       try {
         const c = await call('/admin');
         $('out').innerHTML = '';
+        igPanel();
         const box = el('section', null, $('out'), 'card');
         el('p', 'Edit texts, image links, plans, features, limits and opted-out accounts. To upgrade someone add "set_user": [telegram_id, "premium"].', box, 'hint');
         const t = el('textarea', JSON.stringify(c, null, 2), box);

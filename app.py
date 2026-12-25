@@ -8,6 +8,7 @@ from aiogram.filters import CommandStart
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup as KB, InlineKeyboardButton as B, WebAppInfo
 from core import *
+import core, ig_session
 from html import escape
 from premium import pe, button
 from aiogram.client.default import DefaultBotProperties
@@ -69,7 +70,12 @@ async def text(m: Message):
     except PermissionError as e: await m.answer(pe("🚫 " + str(e)))
     except Exception: logging.exception("lookup"); await m.answer(pe("❌ Could not fetch that account"))
 async def monitor():
+    told = False
     while True:
+        if ig_session.needs_login and not told:
+            try: await bot.send_message(ADMIN, "Instagram sign-in needed: open Admin in the web app")
+            except Exception: logging.exception("notify")
+        told = ig_session.needs_login
         for uid, name, old in db.execute("select * from watch").fetchall():
             try:
                 new = await status(name)
@@ -124,6 +130,16 @@ async def api(feature: str, name: str, x_init: str = Header("")):
         charge(uid, feature); return await lookup(name, feature)
     except PermissionError as e: raise HTTPException(403, str(e))
     except Exception: logging.exception("api"); raise HTTPException(502, "Could not fetch that account")
+def use_client(c):
+    core._cl = c; core.cache.clear()
+@app.api_route("/admin/ig", methods=["GET","POST"])
+def admin_ig(x_init: str = Header(""), body: dict = Body(None)):
+    if auth(x_init) != ADMIN: raise HTTPException(403, "Admins only")
+    if body:
+        name, password, code = (str(body.get(k, "")) for k in ("username", "password", "code"))
+        if name and password: ig_session.start_login(name.strip(), password, code.strip(), use_client)
+        elif code: ig_session.send_code(code.strip())
+    return ig_session.state
 @app.api_route("/admin", methods=["GET","POST"])
 def admin(x_init: str = Header(""), body: dict = Body(None)):
     if auth(x_init) != ADMIN: raise HTTPException(403, "Admins only")
