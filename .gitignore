@@ -1,4 +1,6 @@
 .env
-*.db
-session*.json
+data.db
+session.json
+session.backup.json
 __pycache__/
+*.pyc

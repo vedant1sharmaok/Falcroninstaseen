@@ -1072,27 +1072,57 @@ nameInput.addEventListener('keydown', e => {
   b.onclick = () => run(feat, b);
 });
 
-// Admin-only Instagram sign-in
+// Admin-only Instagram sign-in. The code field stays hidden until Instagram asks.
 function igPanel() {
   const box = el('section', null, $('out'), 'card');
-  el('p', 'Instagram sign-in. Your password is used once and not saved.', box, 'hint');
-  const field = (label, type) => {
-    const i = el('input', null, box);
-    i.type = type; i.placeholder = label; i.autocomplete = 'off'; i.setAttribute('aria-label', label);
+  el('p', 'Instagram sign-in. Your password is used once to create a session and is not saved.', box, 'hint');
+  const mk = (parent, label, type) => {
+    const i = el('input', null, parent);
+    i.type = type;
+    i.placeholder = label;
+    i.autocomplete = 'off';
+    i.spellcheck = false;
+    i.setAttribute('aria-label', label);
     i.style.cssText = 'width:100%;box-sizing:border-box;padding:12px;margin:6px 0;font:inherit;border-radius:10px;border:1px solid var(--border-hi);background:var(--surface-solid);color:var(--fg)';
     return i;
   };
-  const user = field('Instagram username', 'text');
-  const pass = field('Password', 'password');
-  const code = field('2FA or verification code', 'text');
+  const user = mk(box, 'Instagram username', 'text');
+  const pass = mk(box, 'Password', 'password');
+  const codeBlock = el('div', null, box);
+  codeBlock.hidden = true;
+  const codeHint = el('p', '', codeBlock, 'hint');
+  const code = mk(codeBlock, 'Verification code', 'text');
+  code.inputMode = 'numeric';
+  code.autocomplete = 'one-time-code';
   const btn = el('button', 'Sign in', box, 'primary-btn');
   const msg = el('p', '', box, 'hint');
-  let waiting = false, timer;
+  const sessionBlock = el('div', null, box);
+  sessionBlock.hidden = true;
+  el('p', 'If password sign-in keeps failing, paste a session id from a browser where this account is already logged in.', sessionBlock, 'hint');
+  const session = mk(sessionBlock, 'Session id', 'password');
+  const sessionBtn = el('button', 'Save session id', sessionBlock, 'primary-btn');
+  const reset = el('button', 'Reset saved device', box);
+  reset.type = 'button';
+  reset.style.cssText = 'margin-top:8px;background:transparent;color:var(--muted);border:0;font:inherit';
+  let waiting = false, timer, focused = false;
   const show = (s) => {
-    msg.textContent = s.message;
     waiting = s.state === 'need_code';
-    btn.textContent = waiting ? 'Send code' : 'Sign in';
+    codeBlock.hidden = !waiting;
+    sessionBlock.hidden = s.state !== 'error';
+    user.disabled = waiting || s.state === 'working';
+    pass.disabled = waiting || s.state === 'working';
+    if (waiting) {
+      codeHint.textContent = s.message || 'Enter the code Instagram just requested.';
+      msg.textContent = 'The code field appears only after Instagram asks for one.';
+      if (!focused) { code.focus(); focused = true; }
+    } else {
+      focused = false;
+      code.value = '';
+      msg.textContent = s.message || '';
+    }
+    btn.textContent = waiting ? 'Submit code' : 'Sign in';
     btn.disabled = s.state === 'working';
+    reset.disabled = s.state === 'working' || waiting;
     clearTimeout(timer);
     if (box.isConnected && (s.state === 'working' || waiting)) timer = setTimeout(poll, 2000);
   };
@@ -1100,10 +1130,30 @@ function igPanel() {
   const poll = () => call('/admin/ig').then(show).catch(fail);
   btn.type = 'button';
   btn.onclick = () => {
-    const body = waiting ? { code: code.value } : { username: user.value, password: pass.value, code: code.value };
-    if (waiting ? !code.value : !(user.value && pass.value)) { msg.textContent = 'Fill in the fields first.'; return; }
-    pass.value = ''; code.value = '';
+    if (waiting) {
+      if (!code.value.trim()) { msg.textContent = 'Enter the code Instagram requested.'; return; }
+      const body = { code: code.value.trim() };
+      code.value = '';
+      btn.disabled = true;
+      call('/admin/ig', body).then(show).catch(fail);
+      return;
+    }
+    if (!(user.value.trim() && pass.value)) { msg.textContent = 'Enter the username and password first.'; return; }
+    const body = { username: user.value.trim(), password: pass.value };
+    pass.value = '';
+    btn.disabled = true;
     call('/admin/ig', body).then(show).catch(fail);
+  };
+  sessionBtn.type = 'button';
+  sessionBtn.onclick = () => {
+    if (!session.value.trim()) { msg.textContent = 'Paste the session id first.'; return; }
+    const body = { sessionid: session.value.trim() };
+    session.value = '';
+    sessionBtn.disabled = true;
+    call('/admin/ig', body).then(s => { sessionBtn.disabled = false; show(s); }).catch(e => { sessionBtn.disabled = false; fail(e); });
+  };
+  reset.onclick = () => {
+    call('/admin/ig', { reset_device: true }).then(show).catch(fail);
   };
   poll();
 }
@@ -1131,7 +1181,7 @@ call('/api/me').then(me => {
         $('out').innerHTML = '';
         igPanel();
         const box = el('section', null, $('out'), 'card');
-        el('p', 'Edit texts, image links, plans, features, limits and opted-out accounts. To upgrade someone add "set_user": [telegram_id, "premium"].', box, 'hint');
+        el('p', 'Edit texts, image links, plans, features, limits and opted-out accounts. The Instagram code box stays hidden until a code is requested. To upgrade someone add "set_user": [telegram_id, "premium"].', box, 'hint');
         const t = el('textarea', JSON.stringify(c, null, 2), box);
         t.rows = 18;
         const save = el('button', 'Save changes', box, 'primary-btn');
